@@ -1,0 +1,92 @@
+#Requires -RunAsAdministrator
+
+Write-Host "=== Optimizacion de Windows 11 para Counter-Strike 2 ===" -ForegroundColor Yellow
+
+Write-Host "[1/9] Creando punto de restauracion de seguridad..." -ForegroundColor Cyan
+Enable-ComputerRestore -Drive "C:\" -ErrorAction SilentlyContinue
+Checkpoint-Computer -Description "Pre-Optimizacion-CS2" -RestorePointType "MODIFY_SETTINGS" -ErrorAction SilentlyContinue
+
+Write-Host "[2/9] Activando plan de energia de Alto Rendimiento (evita caidas de frecuencia en el i5-8400)..." -ForegroundColor Cyan
+$highPerf = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+powercfg /setactive $highPerf 2>$null
+if ($LASTEXITCODE -ne 0) {
+    $dupOutput = powercfg /duplicatescheme $highPerf
+    if ($dupOutput -match '([a-f0-9-]{36})') {
+        powercfg /setactive $Matches[1]
+    }
+}
+
+Write-Host "[3/9] Desactivando HAGS (estabiliza la GTX 1060 y reduce errores LiveKernelEvent 141)..." -ForegroundColor Cyan
+$gfxPath = "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers"
+if (-not (Test-Path $gfxPath)) { New-Item -Path $gfxPath -Force | Out-Null }
+Set-ItemProperty -Path $gfxPath -Name "HwSchMode" -Value 1 -Type DWord
+
+Write-Host "[4/9] Desactivando Xbox Game DVR y activando Modo Juego..." -ForegroundColor Cyan
+$gameBarPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR"
+if (-not (Test-Path $gameBarPath)) { New-Item -Path $gameBarPath -Force | Out-Null }
+Set-ItemProperty -Path $gameBarPath -Name "AppCaptureEnabled" -Value 0 -Type DWord
+
+$gameConfigPath = "HKCU:\System\GameConfigStore"
+if (-not (Test-Path $gameConfigPath)) { New-Item -Path $gameConfigPath -Force | Out-Null }
+Set-ItemProperty -Path $gameConfigPath -Name "GameDVR_Enabled" -Value 0 -Type DWord
+Set-ItemProperty -Path $gameConfigPath -Name "GameDVR_FSEBehaviorMode" -Value 2 -Type DWord
+
+$gameModePath = "HKCU:\Software\Microsoft\GameBar"
+if (-not (Test-Path $gameModePath)) { New-Item -Path $gameModePath -Force | Out-Null }
+Set-ItemProperty -Path $gameModePath -Name "AutoGameModeEnabled" -Value 1 -Type DWord
+Set-ItemProperty -Path $gameModePath -Name "AllowAutoGameMode" -Value 1 -Type DWord
+
+Write-Host "[5/9] Priorizando CPU, GPU y red para procesos de juegos..." -ForegroundColor Cyan
+$mmPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
+Set-ItemProperty -Path $mmPath -Name "SystemResponsiveness" -Value 10 -Type DWord
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile" /v NetworkThrottlingIndex /t REG_DWORD /d 0xffffffff /f | Out-Null
+
+$gamesTaskPath = "$mmPath\Tasks\Games"
+if (Test-Path $gamesTaskPath) {
+    Set-ItemProperty -Path $gamesTaskPath -Name "GPU Priority" -Value 8 -Type DWord
+    Set-ItemProperty -Path $gamesTaskPath -Name "Priority" -Value 6 -Type DWord
+    Set-ItemProperty -Path $gamesTaskPath -Name "Scheduling Category" -Value "High" -Type String
+    Set-ItemProperty -Path $gamesTaskPath -Name "SFIO Priority" -Value "High" -Type String
+}
+
+Write-Host "[6/9] Reduciendo aplicaciones en segundo plano y telemetria..." -ForegroundColor Cyan
+$bgAppsPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
+if (-not (Test-Path $bgAppsPath)) { New-Item -Path $bgAppsPath -Force | Out-Null }
+Set-ItemProperty -Path $bgAppsPath -Name "GlobalUserDisabled" -Value 1 -Type DWord
+
+Stop-Service -Name "DiagTrack" -Force -ErrorAction SilentlyContinue
+Set-Service -Name "DiagTrack" -StartupType Disabled -ErrorAction SilentlyContinue
+
+Write-Host "[7/9] Desactivando aceleracion del mouse de Windows..." -ForegroundColor Cyan
+$mousePath = "HKCU:\Control Panel\Mouse"
+Set-ItemProperty -Path $mousePath -Name "MouseSpeed" -Value "0" -Type String
+Set-ItemProperty -Path $mousePath -Name "MouseThreshold1" -Value "0" -Type String
+Set-ItemProperty -Path $mousePath -Name "MouseThreshold2" -Value "0" -Type String
+
+Write-Host "[8/9] Asignando GPU de Alto Rendimiento a cs2.exe..." -ForegroundColor Cyan
+$cs2Paths = @(
+    "C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+    "D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+    "D:\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+)
+$gpuPrefPath = "HKCU:\Software\Microsoft\DirectX\UserGpuPreferences"
+if (-not (Test-Path $gpuPrefPath)) { New-Item -Path $gpuPrefPath -Force | Out-Null }
+$foundCs2 = $false
+foreach ($p in $cs2Paths) {
+    if (Test-Path $p) {
+        Set-ItemProperty -Path $gpuPrefPath -Name $p -Value "GpuPreference=2;" -Type String
+        Write-Host "   -> CS2 configurado en: $p" -ForegroundColor Green
+        $foundCs2 = $true
+    }
+}
+if (-not $foundCs2) {
+    Write-Host "   -> No se encontro cs2.exe en rutas por defecto (puedes agregarlo luego en Configuracion de Graficos)." -ForegroundColor DarkYellow
+}
+
+Write-Host "[9/9] Limpiando archivos temporales y cache de shaders de DirectX y NVIDIA..." -ForegroundColor Cyan
+Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path "C:\Windows\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path "$env:LOCALAPPDATA\D3DSCache\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path "$env:LOCALAPPDATA\NVIDIA\DXCache\*" -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host "`nListo. Reinicia tu PC para aplicar todos los cambios." -ForegroundColor Green
